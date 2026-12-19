@@ -17,7 +17,7 @@ trap 'exit 143' TERM
 echo "======================================="
 echo "  NAS Docker 交互式部署脚本"
 echo "======================================="
-GITHUB_PROXY="${GITHUB_PROXY-https://ghfast.top}"
+GITHUB_PROXY="${GITHUB_PROXY-https://gh.jjj.gv.uy}"
 
 download_file() {
     local url="$1" output="$2"
