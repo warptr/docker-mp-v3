@@ -30,6 +30,9 @@ https://github.chenc.dev'
 fi
 export GITHUB_PROXIES
 
+# 部分代理会改写脚本中的 GitHub 链接，因此在运行时拼接原始地址。
+GITHUB_HTTPS='https://'
+
 download_file() {
     local url="$1" output="$2"
     if command -v curl >/dev/null 2>&1; then
@@ -55,8 +58,9 @@ proxy_url() {
     case "$proxy" in
         https://fastly.jsdelivr.net|https://cdn.jsdelivr.net)
             # jsDelivr 仅支持仓库文件，不能代理 GitHub API、ZIP 或 Release。
-            [[ "$url" == https://raw.githubusercontent.com/* ]] || return 1
-            IFS=/ read -r owner repo ref path <<< "${url#https://raw.githubusercontent.com/}"
+            local raw_base="${GITHUB_HTTPS}raw.githubusercontent.com/"
+            [[ "$url" == "$raw_base"* ]] || return 1
+            IFS=/ read -r owner repo ref path <<< "${url#"$raw_base"}"
             printf '%s/gh/%s/%s@%s/%s\n' "$proxy" "$owner" "$repo" "$ref" "$path"
             ;;
         *) printf '%s/%s\n' "$proxy" "$url" ;;
@@ -161,7 +165,7 @@ read_env_path() {
 TMP_DIR=$(mktemp -d)
 if [ "$#" -eq 0 ]; then
     echo "正在连接 GitHub 获取分支列表..."
-    API_URL="https://api.github.com/repos/warptr/docker-mp-v3/branches"
+    API_URL="${GITHUB_HTTPS}api.github.com/repos/warptr/docker-mp-v3/branches"
     if ! smart_download "$API_URL" "$TMP_DIR/branches.json" validate_branches; then
         echo "❌ 未能获取有效的分支列表。" >&2
         exit 1
@@ -187,7 +191,7 @@ else
 fi
 echo "-> 已选择分支: $SELECTED_BRANCH"
 
-ZIP_URL="https://github.com/warptr/docker-mp-v3/archive/refs/heads/${SELECTED_BRANCH}.zip"
+ZIP_URL="${GITHUB_HTTPS}github.com/warptr/docker-mp-v3/archive/refs/heads/${SELECTED_BRANCH}.zip"
 echo "📦 正在下载并校验分支代码..."
 smart_download "$ZIP_URL" "$TMP_DIR/archive.zip" validate_zip
 extract_zip "$TMP_DIR/archive.zip" "$TMP_DIR/source"
