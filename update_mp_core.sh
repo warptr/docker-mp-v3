@@ -39,6 +39,9 @@ https://github.chenc.dev'
 fi
 export GITHUB_PROXIES
 
+# 部分代理会改写脚本中的 GitHub 链接，因此在运行时拼接原始地址。
+GITHUB_HTTPS='https://'
+
 download_file() {
     local url="$1" output="$2"
     if command -v curl >/dev/null 2>&1; then
@@ -64,8 +67,9 @@ proxy_url() {
     case "$proxy" in
         https://fastly.jsdelivr.net|https://cdn.jsdelivr.net)
             # jsDelivr 仅支持仓库文件，不能代理 GitHub API、ZIP 或 Release。
-            [[ "$url" == https://raw.githubusercontent.com/* ]] || return 1
-            IFS=/ read -r owner repo ref path <<< "${url#https://raw.githubusercontent.com/}"
+            local raw_base="${GITHUB_HTTPS}raw.githubusercontent.com/"
+            [[ "$url" == "$raw_base"* ]] || return 1
+            IFS=/ read -r owner repo ref path <<< "${url#"$raw_base"}"
             printf '%s/gh/%s/%s@%s/%s\n' "$proxy" "$owner" "$repo" "$ref" "$path"
             ;;
         *) printf '%s/%s\n' "$proxy" "$url" ;;
@@ -179,7 +183,7 @@ fi
 LOCK_HELD=true
 WORK_DIR=$(mktemp -d "$CORE_PARENT/.core-update.XXXXXX")
 ASSET_NAME="mp-core-all-${MP_ARCH}.tar.gz"
-DOWNLOAD_URL="https://github.com/warptr/docker-mp-v3/releases/download/v3-latest/$ASSET_NAME"
+DOWNLOAD_URL="${GITHUB_HTTPS}github.com/warptr/docker-mp-v3/releases/download/v3-latest/$ASSET_NAME"
 EXPECTED_HASH=""
 if smart_download "$DOWNLOAD_URL.sha256" "$WORK_DIR/$ASSET_NAME.sha256" validate_checksum; then
     read -r EXPECTED_HASH _ < "$WORK_DIR/$ASSET_NAME.sha256"
