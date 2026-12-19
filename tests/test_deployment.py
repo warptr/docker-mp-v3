@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -264,6 +265,14 @@ exec '{real_mv}' "$@"
         for name in ("mp-setup-choose.sh", "mp-setup.sh", "update_mp_core.sh"):
             with self.subTest(script=name):
                 self.assertIn(expected, (REPO / name).read_text())
+
+    def test_scripts_resist_proxy_rewriting_literal_github_urls(self):
+        for name in ("mp-setup-choose.sh", "mp-setup.sh", "update_mp_core.sh"):
+            with self.subTest(script=name):
+                script = (REPO / name).read_text()
+                rewritten = re.sub(r"https://(?:raw\.githubusercontent\.com|api\.github\.com|github\.com)",
+                                   r"https://gh.jjj.gv.uy/\g<0>", script)
+                self.assertEqual(rewritten, script)
 
     def test_default_proxy_list_falls_back_for_entire_installation(self):
         self.env.pop("GITHUB_PROXY")
