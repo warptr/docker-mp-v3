@@ -19,6 +19,9 @@ https://github.chenc.dev'
 fi
 export GITHUB_PROXIES
 
+# 部分代理会改写脚本中的 GitHub 链接，因此在运行时拼接原始地址。
+GITHUB_HTTPS='https://'
+
 download_file() {
     local url="$1" output="$2"
     if command -v curl >/dev/null 2>&1; then
@@ -44,8 +47,9 @@ proxy_url() {
     case "$proxy" in
         https://fastly.jsdelivr.net|https://cdn.jsdelivr.net)
             # jsDelivr 仅支持仓库文件，不能代理 GitHub API、ZIP 或 Release。
-            [[ "$url" == https://raw.githubusercontent.com/* ]] || return 1
-            IFS=/ read -r owner repo ref path <<< "${url#https://raw.githubusercontent.com/}"
+            local raw_base="${GITHUB_HTTPS}raw.githubusercontent.com/"
+            [[ "$url" == "$raw_base"* ]] || return 1
+            IFS=/ read -r owner repo ref path <<< "${url#"$raw_base"}"
             printf '%s/gh/%s/%s@%s/%s\n' "$proxy" "$owner" "$repo" "$ref" "$path"
             ;;
         *) printf '%s/%s\n' "$proxy" "$url" ;;
@@ -107,7 +111,7 @@ echo "======================================="
 echo "  NAS Docker 多分支部署引导器"
 echo "======================================="
 echo "正在连接 GitHub 获取分支列表..."
-API_URL="https://api.github.com/repos/warptr/docker-mp-v3/branches"
+API_URL="${GITHUB_HTTPS}api.github.com/repos/warptr/docker-mp-v3/branches"
 if ! smart_download "$API_URL" "$TMP_DIR/branches.json" validate_branches; then
     echo "❌ 未能获取有效的分支列表。" >&2
     exit 1
@@ -125,7 +129,7 @@ if [ "$choice" -lt 1 ] || [ "$choice" -gt "${#BRANCHES[@]}" ]; then
     exit 1
 fi
 SELECTED_BRANCH="${BRANCHES[$((choice-1))]}"
-TARGET_SCRIPT_URL="https://raw.githubusercontent.com/warptr/docker-mp-v3/${SELECTED_BRANCH}/mp-setup.sh"
+TARGET_SCRIPT_URL="${GITHUB_HTTPS}raw.githubusercontent.com/warptr/docker-mp-v3/${SELECTED_BRANCH}/mp-setup.sh"
 echo "🔄 正在下载并校验 [$SELECTED_BRANCH] 分支的安装脚本..."
 TMP_SCRIPT="$TMP_DIR/mp-setup.sh"
 if ! smart_download "$TARGET_SCRIPT_URL" "$TMP_SCRIPT" validate_script; then
