@@ -32,6 +32,14 @@
 bash <(curl -fsSL "https://raw.githubusercontent.com/warptr/docker-mp-v3/main/mp-setup-choose.sh")
 ```
 
+如果 NAS 无法直连 `raw.githubusercontent.com`，可通过代理获取引导脚本，例如：
+
+```bash
+bash <(curl -fsSL "https://gh.jjj.gv.uy/https://raw.githubusercontent.com/warptr/docker-mp-v3/main/mp-setup-choose.sh")
+```
+
+脚本启动后会自动尝试代理列表，依次下载并校验分支列表、安装脚本、分支 ZIP 和浏览器内核。jsDelivr 仅用于仓库中的单个文件，其他资源会自动跳过它。所有适用代理失败后会尝试 GitHub 直连。
+
 独立更新浏览器核心：
 
 ```bash
@@ -51,7 +59,9 @@ bash <(curl -fsSL "https://raw.githubusercontent.com/warptr/docker-mp-v3/main/up
 docker compose up -d --no-deps --force-recreate moviepilot
 ```
 
-- 三个脚本均支持 `GITHUB_PROXY`。设为空字符串即可直连：`GITHUB_PROXY='' bash ./update_mp_core.sh`。
+- 三个脚本共用同一组默认代理。可通过 `GITHUB_PROXIES` 传入以空格或换行分隔的自定义列表，例如 `GITHUB_PROXIES='https://gh.jjj.gv.uy https://gh-proxy.com' bash ./mp-setup-choose.sh`。
+- 如需固定单个代理，设置 `GITHUB_PROXY` 即可覆盖列表，并在失败后尝试直连。设为空字符串则只使用直连：`GITHUB_PROXY='' bash ./update_mp_core.sh`。
+- 维护默认列表时，编辑 `.github/scripts/github-download.sh`，然后运行 `python3 .github/scripts/sync_download_helpers.py`。生成后的三个 Bash 脚本可独立运行，无需在 NAS 上安装 Python 或额外下载公共脚本。
 - 容器检查最多等待 60 秒；无 HEALTHCHECK 时只能确认 running，不能证明应用初始化已完成。
 
 ## 本地验证
