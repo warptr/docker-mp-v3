@@ -254,7 +254,73 @@ exec '{real_mv}' "$@"
         self.route_map = {"proxy.invalid": {"body": "broken", "status": 8}, **self.route_map}
         result = self.run_update(GITHUB_PROXY="https://proxy.invalid")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("github.com/warptr/docker-mp-v3/releases", self.netlog.read_text())
+        requests = [json.loads(line)["url"] for line in self.netlog.read_text().splitlines()]
+        self.assertEqual(requests[-1], f"https://github.com/warptr/docker-mp-v3/releases/download/v3-latest/{ASSET}")
+        self.assertTrue(all(url.startswith(("https://proxy.invalid/", "https://github.com/")) for url in requests))
+
+    def test_standalone_downloaders_match_shared_source(self):
+        helper = (REPO / ".github/scripts/github-download.sh").read_text().rstrip()
+        expected = f"# BEGIN SHARED GITHUB DOWNLOADER\n{helper}\n# END SHARED GITHUB DOWNLOADER"
+        for name in ("mp-setup-choose.sh", "mp-setup.sh", "update_mp_core.sh"):
+            with self.subTest(script=name):
+                self.assertIn(expected, (REPO / name).read_text())
+
+    def test_default_proxy_list_falls_back_for_entire_installation(self):
+        self.env.pop("GITHUB_PROXY")
+        self.route_map = {
+            "gh-proxy.com/": {"status": 22},
+            "fastly.jsdelivr.net/": {"body": "<html>proxy error</html>"},
+            "gh.acmsz.top/": {"body": "<html>proxy error</html>"},
+            "gh.jjj.gv.uy/https://raw.githubusercontent.com/": {"status": 22},
+            "cdn.jsdelivr.net/gh/warptr/docker-mp-v3@main/mp-setup.sh": {
+                "file": str(REPO / "mp-setup.sh")},
+            **self.route_map,
+        }
+        result = self.run_script("mp-setup-choose.sh", f"1\n{self.base}\n{self.media}\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        requests = [json.loads(line)["url"] for line in self.netlog.read_text().splitlines()]
+        self.assertIn("https://gh.jjj.gv.uy/https://api.github.com/repos/warptr/docker-mp-v3/branches", requests)
+        self.assertIn("https://fastly.jsdelivr.net/gh/warptr/docker-mp-v3@main/mp-setup.sh", requests)
+        self.assertIn("https://cdn.jsdelivr.net/gh/warptr/docker-mp-v3@main/mp-setup.sh", requests)
+        self.assertIn("https://gh.jjj.gv.uy/https://github.com/warptr/docker-mp-v3/archive/refs/heads/main.zip", requests)
+        self.assertIn(f"https://gh.jjj.gv.uy/https://github.com/warptr/docker-mp-v3/releases/download/v3-latest/{ASSET}", requests)
+        self.assertTrue(all("@main/mp-setup.sh" in url for url in requests if "jsdelivr.net" in url))
+
+    def test_custom_proxy_list_is_shared_with_child_scripts(self):
+        self.env.pop("GITHUB_PROXY")
+        self.route_map = {
+            "unavailable.invalid/": {"status": 22},
+            "raw.githubusercontent.com": {"file": str(REPO / "mp-setup.sh")},
+            **self.route_map,
+        }
+        result = self.run_script("mp-setup-choose.sh", f"1\n{self.base}\n{self.media}\n",
+                                 GITHUB_PROXIES="https://unavailable.invalid https://working.invalid")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        requests = [json.loads(line)["url"] for line in self.netlog.read_text().splitlines()]
+        self.assertTrue(all(url.startswith(("https://unavailable.invalid/", "https://working.invalid/")) for url in requests))
+        self.assertEqual(sum(url.startswith("https://working.invalid/") for url in requests), 5)
+
+    def test_standalone_installer_tries_last_proxy_for_api_and_archive(self):
+        self.env.pop("GITHUB_PROXY")
+        self.route_map = {
+            "gh-proxy.com/": {"status": 22},
+            "gh.acmsz.top/": {"body": "[]"},
+            "gh.jjj.gv.uy/": {"status": 22},
+            **self.route_map,
+        }
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        requests = [json.loads(line)["url"] for line in self.netlog.read_text().splitlines()]
+        self.assertIn("https://github.chenc.dev/https://api.github.com/repos/warptr/docker-mp-v3/branches", requests)
+        self.assertIn("https://github.chenc.dev/https://github.com/warptr/docker-mp-v3/archive/refs/heads/main.zip", requests)
+        self.assertFalse(any("jsdelivr.net" in url for url in requests))
+
+    def test_explicit_empty_proxy_bypasses_configured_list(self):
+        result = self.run_update(GITHUB_PROXY="", GITHUB_PROXIES="https://unused.invalid")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        requests = [json.loads(line)["url"] for line in self.netlog.read_text().splitlines()]
+        self.assertEqual(len(requests), 2)
+        self.assertTrue(all(url.startswith("https://github.com/") for url in requests))
 
     def test_wget_only_installation(self):
         (self.bin / "curl").unlink()
