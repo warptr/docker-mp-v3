@@ -15,12 +15,12 @@ GITHUB_HTTPS='https://'
 download_file() {
     local url="$1" output="$2"
     if command -v curl >/dev/null 2>&1; then
-        curl -fSL --compressed --connect-timeout 8 --max-time 900 --speed-limit 1024 --speed-time 30 -o "$output" "$url"
+        curl -fSL --compressed --connect-timeout 8 --max-time 900 --speed-limit 1024 --speed-time 8 -o "$output" "$url"
     elif command -v wget >/dev/null 2>&1; then
         if command -v timeout >/dev/null 2>&1; then
-            timeout 900 wget --timeout=20 --tries=1 -O "$output" "$url"
+            timeout 900 wget --timeout=8 --tries=1 -O "$output" "$url"
         else
-            wget --timeout=20 --tries=1 -O "$output" "$url"
+            wget --timeout=8 --tries=1 -O "$output" "$url"
         fi
     else
         echo "❌ 需要 curl 或 wget。" >&2
@@ -46,8 +46,54 @@ proxy_url() {
     esac
 }
 
+probe_archive() {
+    local url="$1" output="$2" magic="$3" bytes last
+    bytes=${#magic}
+    last=$((bytes - 1))
+    # 只取实际文件头；即使代理忽略 Range，也在读完所需字节后关闭管道。
+    if command -v curl >/dev/null 2>&1; then
+        curl -fSL --compressed --connect-timeout 5 --max-time 6 --range "0-$last" -o - "$url" 2>/dev/null | head -c "$bytes" > "$output" || true
+    else
+        timeout 6 wget --timeout=5 --tries=1 --header="Range: bytes=0-$last" -O - "$url" 2>/dev/null | head -c "$bytes" > "$output" || true
+    fi
+    [[ "$(cat "$output")" == "$magic" ]]
+}
+
+prioritize_archive_sources() {
+    local output="$1" magic="$2" probe_dir index pid
+    shift 2
+    local candidates=("$@") pids=() ready=()
+    # 最后一项为 GitHub 直连，始终留作最后的回退地址。
+    if ! probe_dir=$(mktemp -d "${output}.probe.XXXXXX"); then
+        printf '%s\n' "$@"
+        return
+    fi
+    echo "🔎 并行检测各代理的文件响应（最多约 6 秒）..." >&2
+    for ((index=0; index<${#candidates[@]}-1; index++)); do
+        (
+            if probe_archive "${candidates[index]}" "$probe_dir/$index" "$magic"; then
+                printf '%s\n' "$index" >> "$probe_dir/ready"
+            fi
+        ) 2>/dev/null &
+        pids+=("$!")
+    done
+    for pid in "${pids[@]}"; do wait "$pid" || true; done
+    if [ -s "$probe_dir/ready" ]; then
+        while IFS= read -r index; do
+            ready[index]=1
+            printf '%s\n' "${candidates[index]}"
+        done < "$probe_dir/ready"
+    fi
+    for index in "${!candidates[@]}"; do
+        if [ -z "${ready[index]:-}" ]; then
+            printf '%s\n' "${candidates[index]}"
+        fi
+    done
+    rm -rf -- "$probe_dir"
+}
+
 smart_download() {
-    local url="$1" output="$2" validator="$3" proxy source
+    local url="$1" output="$2" validator="$3" magic="${4:-}" proxy source
     local proxies=() sources=()
     if [ -n "${GITHUB_PROXY+x}" ]; then
         # 保留单代理覆盖行为；显式空值表示只使用直连。
@@ -66,6 +112,10 @@ smart_download() {
         fi
     done
     sources+=("$url")
+    if [ -n "$magic" ] && [ "${#sources[@]}" -gt 1 ] && command -v head >/dev/null 2>&1 &&
+        { command -v curl >/dev/null 2>&1 || command -v timeout >/dev/null 2>&1; }; then
+        mapfile -t sources < <(prioritize_archive_sources "$output" "$magic" "${sources[@]}")
+    fi
     for source in "${sources[@]}"; do
         rm -f -- "$output"
         echo "🔗 尝试下载：$source"
@@ -73,7 +123,7 @@ smart_download() {
             echo "✅ 下载并校验成功：$source"
             return 0
         fi
-        echo "⚠️ 下载或校验失败：$source" >&2
+        echo "⚠️ 下载超时或校验失败，切换到下一地址：$source" >&2
     done
     rm -f -- "$output"
     return 1
