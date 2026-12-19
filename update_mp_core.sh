@@ -27,21 +27,84 @@ trap 'echo "❌ 内核更新失败（第 $LINENO 行），旧内核及备份已�
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# BEGIN SHARED GITHUB DOWNLOADER
+# 默认按顺序尝试。修改列表后运行 sync_download_helpers.py 更新三个独立脚本。
+if [ -z "${GITHUB_PROXIES+x}" ]; then
+    GITHUB_PROXIES='https://gh-proxy.com
+https://fastly.jsdelivr.net
+https://gh.acmsz.top
+https://gh.jjj.gv.uy
+https://cdn.jsdelivr.net
+https://github.chenc.dev'
+fi
+export GITHUB_PROXIES
+
 download_file() {
     local url="$1" output="$2"
     if command -v curl >/dev/null 2>&1; then
-        curl -fSL --connect-timeout 15 --max-time 900 --retry 2 --retry-delay 1 -o "$output" "$url"
+        curl -fSL --compressed --connect-timeout 8 --max-time 900 --speed-limit 1024 --speed-time 30 -o "$output" "$url"
     elif command -v wget >/dev/null 2>&1; then
         if command -v timeout >/dev/null 2>&1; then
-            timeout 900 wget --timeout=30 --tries=3 -O "$output" "$url"
+            timeout 900 wget --timeout=20 --tries=1 -O "$output" "$url"
         else
-            wget --timeout=30 --tries=3 -O "$output" "$url"
+            wget --timeout=20 --tries=1 -O "$output" "$url"
         fi
     else
         echo "❌ 需要 curl 或 wget。" >&2
         return 1
     fi
 }
+
+proxy_url() {
+    local proxy="${1%/}" url="$2" owner repo ref path
+    case "$proxy" in
+        http://*|https://*) ;;
+        *) proxy="https://$proxy" ;;
+    esac
+    case "$proxy" in
+        https://fastly.jsdelivr.net|https://cdn.jsdelivr.net)
+            # jsDelivr 仅支持仓库文件，不能代理 GitHub API、ZIP 或 Release。
+            [[ "$url" == https://raw.githubusercontent.com/* ]] || return 1
+            IFS=/ read -r owner repo ref path <<< "${url#https://raw.githubusercontent.com/}"
+            printf '%s/gh/%s/%s@%s/%s\n' "$proxy" "$owner" "$repo" "$ref" "$path"
+            ;;
+        *) printf '%s/%s\n' "$proxy" "$url" ;;
+    esac
+}
+
+smart_download() {
+    local url="$1" output="$2" validator="$3" proxy source
+    local proxies=() sources=()
+    if [ -n "${GITHUB_PROXY+x}" ]; then
+        # 保留单代理覆盖行为；显式空值表示只使用直连。
+        if [ -n "$GITHUB_PROXY" ]; then proxies=("$GITHUB_PROXY"); fi
+    else
+        read -r -a proxies <<< "${GITHUB_PROXIES//$'\n'/ }"
+    fi
+    for proxy in "${proxies[@]:-}"; do
+        [ -n "$proxy" ] || continue
+        if source=$(proxy_url "$proxy" "$url"); then
+            sources+=("$source")
+            # 兼容原有单代理设置使用的不带协议前缀的 GitHub 地址。
+            if [ -n "${GITHUB_PROXY+x}" ] && [[ "$source" == */"$url" ]]; then
+                sources+=("${source%"$url"}${url#https://}")
+            fi
+        fi
+    done
+    sources+=("$url")
+    for source in "${sources[@]}"; do
+        rm -f -- "$output"
+        echo "🔗 尝试下载：$source"
+        if download_file "$source" "$output" && [ -s "$output" ] && "$validator" "$output"; then
+            echo "✅ 下载并校验成功：$source"
+            return 0
+        fi
+        echo "⚠️ 下载或校验失败：$source" >&2
+    done
+    rm -f -- "$output"
+    return 1
+}
+# END SHARED GITHUB DOWNLOADER
 
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -79,21 +142,6 @@ validate_core() {
     fi
 }
 
-smart_download() {
-    local url="$1" output="$2" validator="$3" source
-    local sources=()
-    if [ -n "$GITHUB_PROXY" ]; then sources+=("${GITHUB_PROXY}/${url#https://}"); fi
-    sources+=("$url")
-    for source in "${sources[@]}"; do
-        rm -f -- "$output"
-        if download_file "$source" "$output" && [ -s "$output" ] && "$validator" "$output"; then
-            return 0
-        fi
-        echo "⚠️ 下载或校验失败：$source" >&2
-    done
-    rm -f -- "$output"
-    return 1
-}
 
 echo "========================================================="
 echo "🚀 MoviePilot 浏览器内核更新器"
@@ -130,7 +178,6 @@ if ! mkdir -- "$LOCK_DIR"; then
 fi
 LOCK_HELD=true
 WORK_DIR=$(mktemp -d "$CORE_PARENT/.core-update.XXXXXX")
-GITHUB_PROXY="${GITHUB_PROXY-https://ghfast.top}"
 ASSET_NAME="mp-core-all-${MP_ARCH}.tar.gz"
 DOWNLOAD_URL="https://github.com/warptr/docker-mp-v3/releases/download/v3-latest/$ASSET_NAME"
 EXPECTED_HASH=""
