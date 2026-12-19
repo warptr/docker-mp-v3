@@ -157,13 +157,45 @@ smart_download() {
 }
 # END SHARED GITHUB DOWNLOADER
 
+# BEGIN SHARED GITHUB BRANCHES
 validate_branches() {
-    local first
+    local first records name sha
     first=$(awk 'NF { sub(/^[[:space:]]+/, ""); print substr($0, 1, 1); exit }' "$1")
     [[ "$first" == '[' ]] || return 1
-    mapfile -t BRANCHES < <(grep -oE '"name"[[:space:]]*:[[:space:]]*"[^"]+"' "$1" | awk -F'"' '{print $4}')
+    # GitHub 分支列表中的每个对象包含 name 和 commit.sha。
+    records=$(grep -oE '"(name|sha)"[[:space:]]*:[[:space:]]*"[^"]+"' "$1" | awk -F'"' '
+        $2 == "name" {
+            if (name != "") exit 1
+            name = $4
+        }
+        $2 == "sha" {
+            if (sha != "") exit 1
+            sha = $4
+        }
+        name != "" && sha != "" {
+            print name "\t" sha
+            name = ""
+            sha = ""
+        }
+        END { if (name != "" || sha != "") exit 1 }
+    ') || return 1
+    BRANCHES=()
+    BRANCH_COMMITS=()
+    while IFS=$'\t' read -r name sha; do
+        [ -n "$name" ] && [[ "$sha" =~ ^[[:xdigit:]]{40}$ ]] || return 1
+        BRANCHES+=("$name")
+        BRANCH_COMMITS+=("${sha,,}")
+    done <<< "$records"
     [ -n "${BRANCHES[0]:-}" ]
 }
+
+fetch_branches() {
+    local output="$1" api_url
+    # 分支名会移动，避免代理重复返回旧分支列表。
+    api_url="${GITHUB_HTTPS}api.github.com/repos/warptr/docker-mp-v3/branches?per_page=100&cachebust=$(date +%s)-$$"
+    smart_download "$api_url" "$output" validate_branches
+}
+# END SHARED GITHUB BRANCHES
 
 validate_zip() {
     if command -v unzip >/dev/null 2>&1; then
@@ -189,6 +221,23 @@ extract_zip() {
     else
         7z x "$archive" -o"$destination" -y >/dev/null
     fi
+}
+
+validate_deployment_archive() {
+    local archive="$1" root="$TMP_DIR/source/docker-mp-v3-${SELECTED_COMMIT}"
+    validate_zip "$archive" || return 1
+    rm -rf -- "$TMP_DIR/source"
+    extract_zip "$archive" "$TMP_DIR/source" || return 1
+    local roots=("$TMP_DIR/source/"*/)
+    if [ "${#roots[@]}" -ne 1 ] || [ "${roots[0]}" != "$root/" ]; then
+        echo "❌ 安装包提交号不匹配，可能是代理缓存的旧 ZIP。" >&2
+        return 1
+    fi
+    if [ ! -f "$root/docker/moviepilot-v3/docker-compose.yml" ] || [ ! -f "$root/update_mp_core.sh" ]; then
+        echo "❌ 安装包缺少 Compose 文件或内核更新脚本。" >&2
+        return 1
+    fi
+    bash -n "$root/update_mp_core.sh"
 }
 
 read_env_path() {
@@ -219,13 +268,25 @@ read_env_path() {
 }
 
 TMP_DIR=$(mktemp -d)
-if [ "$#" -eq 0 ]; then
+if [ "$#" -gt 2 ] || { [ "$#" -gt 0 ] && ! [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; }; then
+    echo "❌ 请提供有效的分支名及可选的提交号，或不带参数运行以选择分支。" >&2
+    exit 1
+fi
+if [ "$#" -eq 2 ]; then
+    if ! [[ "$2" =~ ^[[:xdigit:]]{40}$ ]]; then
+        echo "❌ 必须提供完整的 Git 提交号。" >&2
+        exit 1
+    fi
+    SELECTED_BRANCH="$1"
+    SELECTED_COMMIT="${2,,}"
+else
     echo "正在连接 GitHub 获取分支列表..."
-    API_URL="${GITHUB_HTTPS}api.github.com/repos/warptr/docker-mp-v3/branches"
-    if ! smart_download "$API_URL" "$TMP_DIR/branches.json" validate_branches; then
+    if ! fetch_branches "$TMP_DIR/branches.json"; then
         echo "❌ 未能获取有效的分支列表。" >&2
         exit 1
     fi
+fi
+if [ "$#" -eq 0 ]; then
     echo "请选择你要部署的分支："
     for i in "${!BRANCHES[@]}"; do echo "  $((i+1))) ${BRANCHES[$i]}"; done
     read -r -p "请输入对应数字并回车: " choice
@@ -239,32 +300,31 @@ if [ "$#" -eq 0 ]; then
         exit 1
     fi
     SELECTED_BRANCH="${BRANCHES[$((choice-1))]}"
-elif [ "$#" -eq 1 ] && [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
+    SELECTED_COMMIT="${BRANCH_COMMITS[$((choice-1))]}"
+elif [ "$#" -eq 1 ]; then
     SELECTED_BRANCH="$1"
-else
-    echo "❌ 请提供一个有效的分支名，或不带参数运行以选择分支。" >&2
-    exit 1
+    SELECTED_COMMIT=""
+    for i in "${!BRANCHES[@]}"; do
+        if [ "${BRANCHES[$i]}" = "$SELECTED_BRANCH" ]; then
+            SELECTED_COMMIT="${BRANCH_COMMITS[$i]}"
+            break
+        fi
+    done
+    if [ -z "$SELECTED_COMMIT" ]; then
+        echo "❌ 未找到指定分支的提交：$SELECTED_BRANCH" >&2
+        exit 1
+    fi
 fi
 echo "-> 已选择分支: $SELECTED_BRANCH"
+echo "📌 正在使用提交：$SELECTED_COMMIT"
 
-ZIP_URL="${GITHUB_HTTPS}github.com/warptr/docker-mp-v3/archive/refs/heads/${SELECTED_BRANCH}.zip"
+ZIP_URL="${GITHUB_HTTPS}github.com/warptr/docker-mp-v3/archive/${SELECTED_COMMIT}.zip"
 echo "📦 正在下载并校验分支代码..."
-smart_download "$ZIP_URL" "$TMP_DIR/archive.zip" validate_zip $'PK\x03\x04'
-extract_zip "$TMP_DIR/archive.zip" "$TMP_DIR/source"
 shopt -s nullglob
-ROOTS=("$TMP_DIR/source/"*/)
-if [ "${#ROOTS[@]}" -ne 1 ]; then
-    echo "❌ 安装包根目录结构异常。" >&2
-    exit 1
-fi
-EXTRACTED_ROOT="${ROOTS[0]}"
+smart_download "$ZIP_URL" "$TMP_DIR/archive.zip" validate_deployment_archive $'PK\x03\x04'
+EXTRACTED_ROOT="$TMP_DIR/source/docker-mp-v3-${SELECTED_COMMIT}/"
 SOURCE_COMPOSE="${EXTRACTED_ROOT}docker/moviepilot-v3/docker-compose.yml"
 SOURCE_UPDATER="${EXTRACTED_ROOT}update_mp_core.sh"
-if [ ! -f "$SOURCE_COMPOSE" ] || [ ! -f "$SOURCE_UPDATER" ]; then
-    echo "❌ 安装包缺少 Compose 文件或内核更新脚本。" >&2
-    exit 1
-fi
-bash -n "$SOURCE_UPDATER"
 
 SOURCE_ENV="${EXTRACTED_ROOT}docker/moviepilot-v3/.env"
 DEFAULT_DOCKER_PATH=$(read_env_path "$SOURCE_ENV" DOCKER_PATH)
