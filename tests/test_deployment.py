@@ -304,6 +304,16 @@ exec '{real_mv}' "$@"
         self.assertIn(f"https://gh.jjj.gv.uy/https://github.com/warptr/docker-mp-v3/releases/download/v3-latest/{ASSET}", requests)
         self.assertTrue(all("@main/mp-setup.sh" in url for url in requests if "jsdelivr.net" in url))
 
+    def test_default_preferred_proxy_is_used_without_testing_other_proxies(self):
+        self.env.pop("GITHUB_PROXY")
+        self.route_map["raw.githubusercontent.com"] = {"file": str(REPO / "mp-setup.sh")}
+        result = self.run_script("mp-setup-choose.sh", f"1\n{self.base}\n{self.media}\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        requests = [json.loads(line) for line in self.netlog.read_text().splitlines()]
+        self.assertEqual(len(requests), 5)
+        self.assertTrue(all(entry["url"].startswith("https://gh.jjj.gv.uy/") for entry in requests))
+        self.assertFalse(any(entry["probe"] for entry in requests))
+
     def test_custom_proxy_list_is_shared_with_child_scripts(self):
         self.env.pop("GITHUB_PROXY")
         self.route_map = {
@@ -318,24 +328,27 @@ exec '{real_mv}' "$@"
         self.assertTrue(all(url.startswith(("https://unavailable.invalid/", "https://working.invalid/")) for url in requests))
         self.assertEqual(sum(url.startswith("https://working.invalid/") for url in requests), 5)
 
-    def test_large_download_prefers_first_proxy_returning_valid_bytes(self):
+    def test_large_download_probes_remaining_proxies_only_after_preferred_fails(self):
         self.env.pop("GITHUB_PROXY")
         core = self.route_map[ASSET]["file"]
         archive = self.route_map["archive/refs/heads"]["file"]
         self.route_map = {
+            "gh.jjj.gv.uy/": {"status": 28},
             "slow.invalid/https://github.com/warptr/docker-mp-v3/archive/": {"file": archive, "probe_delay": .5},
             "slow.invalid/https://github.com/warptr/docker-mp-v3/releases/download/v3-latest/" + ASSET + ".sha256": self.route_map[ASSET + ".sha256"],
             "slow.invalid/https://github.com/warptr/docker-mp-v3/releases/download/v3-latest/" + ASSET: {"file": core, "probe_delay": .5},
             "broken.invalid/": {"body": "<html>error</html>"},
             **self.route_map,
         }
-        result = self.run_install(GITHUB_PROXIES="https://slow.invalid https://broken.invalid https://fast.invalid")
+        result = self.run_install(GITHUB_PROXIES="https://gh.jjj.gv.uy https://slow.invalid https://broken.invalid https://fast.invalid")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         requests = [json.loads(line) for line in self.netlog.read_text().splitlines()]
         for suffix in ("/main.zip", "/" + ASSET):
             matches = [entry for entry in requests if entry["url"].endswith(suffix)]
             self.assertEqual(sum(entry["probe"] for entry in matches), 3)
-            self.assertEqual([entry["url"].split('/')[2] for entry in matches if not entry["probe"]], ["fast.invalid"])
+            self.assertFalse(matches[0]["probe"])
+            self.assertTrue(matches[0]["url"].startswith("https://gh.jjj.gv.uy/"))
+            self.assertEqual([entry["url"].split('/')[2] for entry in matches if not entry["probe"]], ["gh.jjj.gv.uy", "fast.invalid"])
 
     def test_standalone_installer_tries_last_proxy_for_api_and_archive(self):
         self.env.pop("GITHUB_PROXY")
