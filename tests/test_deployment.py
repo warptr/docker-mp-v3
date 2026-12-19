@@ -19,22 +19,31 @@ ASSET = "mp-core-all-amd64.tar.gz"
 VERSION = "150.0.7871.114.6"
 
 NETWORK_MOCK = r'''#!/usr/bin/python3
-import json, os, pathlib, sys
+import json, os, pathlib, sys, time
 args = sys.argv[1:]
 url = args[-1]
 flag = '-o' if '-o' in args else '-O'
 output = pathlib.Path(args[args.index(flag) + 1])
+probe = str(output) == '-'
 with open(os.environ['NETWORK_LOG'], 'a') as log:
-    log.write(json.dumps({'url':url, 'args':args}) + '\n')
+    log.write(json.dumps({'url':url, 'args':args, 'probe':probe}) + '\n')
 routes = json.loads(pathlib.Path(os.environ['NETWORK_ROUTES']).read_text())
 for key, route in routes.items():
     if key in url:
+        if probe:
+            time.sleep(route.get('probe_delay', 0))
+            if 'file' in route:
+                with open(route['file'], 'rb') as source:
+                    sys.stdout.buffer.write(source.read(4))
+            else:
+                sys.stdout.write(route.get('body', '')[:4])
+            sys.exit(route.get('status', 0))
         if 'file' in route:
             output.write_bytes(pathlib.Path(route['file']).read_bytes())
         else:
             output.write_text(route.get('body', ''))
         sys.exit(route.get('status', 0))
-output.write_text('')
+if not probe: output.write_text('')
 sys.exit(22)
 '''
 
@@ -72,7 +81,7 @@ class DeploymentTests(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         # Restricted PATH also lets us exercise wget-only NAS installations.
-        for command in ["awk", "basename", "bash", "cat", "cp", "date", "grep", "gzip",
+        for command in ["awk", "basename", "bash", "cat", "cp", "date", "grep", "gzip", "head",
                         "mkdir", "mktemp", "mv", "rm", "rmdir", "sed", "sha256sum",
                         "sleep", "tar", "timeout", "tr", "uname", "unzip"]:
             source = shutil.which(command)
@@ -305,9 +314,28 @@ exec '{real_mv}' "$@"
         result = self.run_script("mp-setup-choose.sh", f"1\n{self.base}\n{self.media}\n",
                                  GITHUB_PROXIES="https://unavailable.invalid https://working.invalid")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        requests = [json.loads(line)["url"] for line in self.netlog.read_text().splitlines()]
+        requests = [entry["url"] for entry in map(json.loads, self.netlog.read_text().splitlines()) if not entry["probe"]]
         self.assertTrue(all(url.startswith(("https://unavailable.invalid/", "https://working.invalid/")) for url in requests))
         self.assertEqual(sum(url.startswith("https://working.invalid/") for url in requests), 5)
+
+    def test_large_download_prefers_first_proxy_returning_valid_bytes(self):
+        self.env.pop("GITHUB_PROXY")
+        core = self.route_map[ASSET]["file"]
+        archive = self.route_map["archive/refs/heads"]["file"]
+        self.route_map = {
+            "slow.invalid/https://github.com/warptr/docker-mp-v3/archive/": {"file": archive, "probe_delay": .5},
+            "slow.invalid/https://github.com/warptr/docker-mp-v3/releases/download/v3-latest/" + ASSET + ".sha256": self.route_map[ASSET + ".sha256"],
+            "slow.invalid/https://github.com/warptr/docker-mp-v3/releases/download/v3-latest/" + ASSET: {"file": core, "probe_delay": .5},
+            "broken.invalid/": {"body": "<html>error</html>"},
+            **self.route_map,
+        }
+        result = self.run_install(GITHUB_PROXIES="https://slow.invalid https://broken.invalid https://fast.invalid")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        requests = [json.loads(line) for line in self.netlog.read_text().splitlines()]
+        for suffix in ("/main.zip", "/" + ASSET):
+            matches = [entry for entry in requests if entry["url"].endswith(suffix)]
+            self.assertEqual(sum(entry["probe"] for entry in matches), 3)
+            self.assertEqual([entry["url"].split('/')[2] for entry in matches if not entry["probe"]], ["fast.invalid"])
 
     def test_standalone_installer_tries_last_proxy_for_api_and_archive(self):
         self.env.pop("GITHUB_PROXY")
