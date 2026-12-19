@@ -38,7 +38,7 @@ bash <(curl -fsSL "https://raw.githubusercontent.com/warptr/docker-mp-v3/main/mp
 bash <(curl -fsSL "https://gh.jjj.gv.uy/https://raw.githubusercontent.com/warptr/docker-mp-v3/main/mp-setup-choose.sh")
 ```
 
-脚本启动后会自动尝试代理列表，依次下载并校验分支列表、安装脚本、分支 ZIP 和浏览器内核。jsDelivr 仅用于仓库中的单个文件，其他资源会自动跳过它。所有适用代理失败后会尝试 GitHub 直连。
+脚本启动后会自动尝试代理列表，依次下载并校验分支列表、安装脚本、分支 ZIP 和浏览器内核。下载 ZIP 与内核包前会并行读取各代理的文件头，优先使用最快返回有效数据的地址；正式下载仍进行完整校验。下载停滞或校验失败时自动切换地址。jsDelivr 仅用于仓库中的单个文件，其他资源会自动跳过它。所有适用代理失败后会尝试 GitHub 直连。
 
 独立更新浏览器核心：
 
