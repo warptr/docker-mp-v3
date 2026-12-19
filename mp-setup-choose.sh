@@ -146,13 +146,45 @@ smart_download() {
 }
 # END SHARED GITHUB DOWNLOADER
 
+# BEGIN SHARED GITHUB BRANCHES
 validate_branches() {
-    local first
+    local first records name sha
     first=$(awk 'NF { sub(/^[[:space:]]+/, ""); print substr($0, 1, 1); exit }' "$1")
     [[ "$first" == '[' ]] || return 1
-    mapfile -t BRANCHES < <(grep -oE '"name"[[:space:]]*:[[:space:]]*"[^"]+"' "$1" | awk -F'"' '{print $4}')
+    # GitHub 分支列表中的每个对象包含 name 和 commit.sha。
+    records=$(grep -oE '"(name|sha)"[[:space:]]*:[[:space:]]*"[^"]+"' "$1" | awk -F'"' '
+        $2 == "name" {
+            if (name != "") exit 1
+            name = $4
+        }
+        $2 == "sha" {
+            if (sha != "") exit 1
+            sha = $4
+        }
+        name != "" && sha != "" {
+            print name "\t" sha
+            name = ""
+            sha = ""
+        }
+        END { if (name != "" || sha != "") exit 1 }
+    ') || return 1
+    BRANCHES=()
+    BRANCH_COMMITS=()
+    while IFS=$'\t' read -r name sha; do
+        [ -n "$name" ] && [[ "$sha" =~ ^[[:xdigit:]]{40}$ ]] || return 1
+        BRANCHES+=("$name")
+        BRANCH_COMMITS+=("${sha,,}")
+    done <<< "$records"
     [ -n "${BRANCHES[0]:-}" ]
 }
+
+fetch_branches() {
+    local output="$1" api_url
+    # 分支名会移动，避免代理重复返回旧分支列表。
+    api_url="${GITHUB_HTTPS}api.github.com/repos/warptr/docker-mp-v3/branches?per_page=100&cachebust=$(date +%s)-$$"
+    smart_download "$api_url" "$output" validate_branches
+}
+# END SHARED GITHUB BRANCHES
 
 validate_script() {
     local first_line
@@ -167,8 +199,7 @@ echo "======================================="
 echo "  NAS Docker 多分支部署引导器"
 echo "======================================="
 echo "正在连接 GitHub 获取分支列表..."
-API_URL="${GITHUB_HTTPS}api.github.com/repos/warptr/docker-mp-v3/branches"
-if ! smart_download "$API_URL" "$TMP_DIR/branches.json" validate_branches; then
+if ! fetch_branches "$TMP_DIR/branches.json"; then
     echo "❌ 未能获取有效的分支列表。" >&2
     exit 1
 fi
@@ -185,12 +216,13 @@ if [ "$choice" -lt 1 ] || [ "$choice" -gt "${#BRANCHES[@]}" ]; then
     exit 1
 fi
 SELECTED_BRANCH="${BRANCHES[$((choice-1))]}"
-TARGET_SCRIPT_URL="${GITHUB_HTTPS}raw.githubusercontent.com/warptr/docker-mp-v3/${SELECTED_BRANCH}/mp-setup.sh"
+SELECTED_COMMIT="${BRANCH_COMMITS[$((choice-1))]}"
+TARGET_SCRIPT_URL="${GITHUB_HTTPS}raw.githubusercontent.com/warptr/docker-mp-v3/${SELECTED_COMMIT}/mp-setup.sh"
 echo "🔄 正在下载并校验 [$SELECTED_BRANCH] 分支的安装脚本..."
 TMP_SCRIPT="$TMP_DIR/mp-setup.sh"
 if ! smart_download "$TARGET_SCRIPT_URL" "$TMP_SCRIPT" validate_script; then
     echo "❌ 无法获取安装脚本。" >&2
     exit 1
 fi
-# 直接传递分支名，安装脚本无需重新获取或展示分支列表。
-bash "$TMP_SCRIPT" "$SELECTED_BRANCH"
+# 安装脚本与安装包使用同一提交，无需再次读取分支列表。
+bash "$TMP_SCRIPT" "$SELECTED_BRANCH" "$SELECTED_COMMIT"
