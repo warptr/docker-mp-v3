@@ -8,12 +8,12 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # BEGIN SHARED GITHUB DOWNLOADER
-# 默认按顺序尝试。修改列表后运行 sync_download_helpers.py 更新三个独立脚本。
+# 默认优先使用列表首项。修改列表后运行 sync_download_helpers.py 更新三个独立脚本。
 if [ -z "${GITHUB_PROXIES+x}" ]; then
-    GITHUB_PROXIES='https://gh-proxy.com
+    GITHUB_PROXIES='https://gh.jjj.gv.uy
+https://gh-proxy.com
 https://fastly.jsdelivr.net
 https://gh.acmsz.top
-https://gh.jjj.gv.uy
 https://cdn.jsdelivr.net
 https://github.chenc.dev'
 fi
@@ -78,7 +78,7 @@ prioritize_archive_sources() {
         printf '%s\n' "$@"
         return
     fi
-    echo "🔎 并行检测各代理的文件响应（最多约 6 秒）..." >&2
+    echo "🔎 首选代理失败，并行检测其余代理的文件响应（最多约 6 秒）..." >&2
     for ((index=0; index<${#candidates[@]}-1; index++)); do
         (
             if probe_archive "${candidates[index]}" "$probe_dir/$index" "$magic"; then
@@ -122,11 +122,9 @@ smart_download() {
         fi
     done
     sources+=("$url")
-    if [ -n "$magic" ] && [ "${#sources[@]}" -gt 1 ] && command -v head >/dev/null 2>&1 &&
-        { command -v curl >/dev/null 2>&1 || command -v timeout >/dev/null 2>&1; }; then
-        mapfile -t sources < <(prioritize_archive_sources "$output" "$magic" "${sources[@]}")
-    fi
-    for source in "${sources[@]}"; do
+    while [ -n "${sources[0]:-}" ]; do
+        source="${sources[0]}"
+        sources=("${sources[@]:1}")
         rm -f -- "$output"
         echo "🔗 尝试下载：$source"
         if download_file "$source" "$output" && [ -s "$output" ] && "$validator" "$output"; then
@@ -134,6 +132,14 @@ smart_download() {
             return 0
         fi
         echo "⚠️ 下载超时或校验失败，切换到下一地址：$source" >&2
+        # 首选地址下载失败后，才探测其余归档代理，并且只探测一次。
+        if [ -n "$magic" ]; then
+            if [ -n "${sources[0]:-}" ] && [ "${#sources[@]}" -gt 2 ] && command -v head >/dev/null 2>&1 &&
+                { command -v curl >/dev/null 2>&1 || command -v timeout >/dev/null 2>&1; }; then
+                mapfile -t sources < <(prioritize_archive_sources "$output" "$magic" "${sources[@]}")
+            fi
+            magic=""
+        fi
     done
     rm -f -- "$output"
     return 1
